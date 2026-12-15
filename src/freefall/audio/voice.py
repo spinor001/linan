@@ -73,7 +73,7 @@ class VoicePipeline:
         vad = None
         async for pcm, rate in chunks:
             if vad is None:
-                vad = EnergyVAD(rate=rate)
+                vad = getattr(self.stt, "make_vad", EnergyVAD)(rate=rate)
                 out(f"正在监听（{self.stt.name}）。请说出指令，或说“停止监听”退出。")
             for event in vad.feed(pcm):
                 if event.kind != "end":
@@ -99,7 +99,7 @@ class VoicePipeline:
 
     async def run(self, chunks: AsyncIterator[tuple[bytes, int]]) -> list[VoiceEvent]:
         start = time.monotonic()
-        vad: EnergyVAD | None = None
+        vad = None
         last_partial = 0.0
         self._fired = False
         pending: asyncio.Task | None = None
@@ -141,7 +141,7 @@ class VoicePipeline:
         try:
             async for pcm, rate in chunks:
                 if vad is None:
-                    vad = EnergyVAD(rate=rate)
+                    vad = getattr(self.stt, "make_vad", EnergyVAD)(rate=rate)
                 for ev in vad.feed(pcm):
                     if ev.kind == "start":
                         last_partial = time.monotonic()

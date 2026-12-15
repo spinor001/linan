@@ -61,7 +61,7 @@ make demo
 
 ## 本地普通话识别
 
-在新机器安装时执行下面的命令。模型文件约 484 MB，保存在 `~/.local/share/freefall/whisper-small`。脚本会校验模型文件，已经安装的机器无需重下。
+在新机器使用 CPU 版 Whisper Small 时执行下面的命令。模型文件约 484 MB，保存在 `~/.local/share/freefall/whisper-small`。脚本会校验模型文件，已经安装的机器无需重下。
 
 ```bash
 sudo apt install libportaudio2
@@ -70,10 +70,25 @@ sudo apt install libportaudio2
 python3 scripts/install-whisper.py
 ```
 
+### 使用 NVIDIA GPU
+
+在 Ubuntu x86-64 上使用支持 CUDA 12 和 FP16 的 NVIDIA 显卡时，可以改用 Whisper Large-v3。先安装显卡驱动和 `libportaudio2`，用 `nvidia-smi` 确认驱动能识别显卡。以下命令把 NVIDIA 运行库装到项目虚拟环境，并将约 3.1 GB 的模型保存到 `~/.local/share/freefall/whisper-large-v3`。
+
+```bash
+# 使用 uv 时改用 uv pip install --python .venv/bin/python -e '.[whisper-gpu]'
+.venv/bin/python -m pip install -e '.[whisper-gpu]'
+python3 scripts/install-whisper.py large-v3
+FREEFALL_STT=whisper:large-v3 .venv/bin/freefall listen
+```
+
+终端显示 `whisper:large-v3 (CUDA FP16)` 后即可测试。16 kHz 麦克风音频由 CPU 上的 Silero 检测起止，GPU 负责 Whisper 转写。若 CUDA 不可用会提示错误。已安装 Small 模型时可用 `FREEFALL_STT=whisper:small freefall listen` 临时切回 CPU。
+
+### 默认设置
+
 如果想使用本地语音识别和已登录的 Codex CLI，可在 `~/.config/freefall/config.toml` 的顶层设置以下三个选项。它们会成为当前用户的默认设置。
 
 ```toml
-stt = "whisper:small"
+stt = "whisper:large-v3"  # CPU 版填 "whisper:small"
 provider = "chatgpt:"
 decider = "local"
 ```
@@ -87,7 +102,7 @@ decider = "local"
 | `freefall run --voice` | 用语音发出一个任务，预演桌面操作。 |
 | `freefall run --voice --live` | 仅限 Xorg，输入 live 确认后通过语音操作桌面。连按两次 Esc 停止。 |
 
-等到终端提示就绪或显示 `microphone -> VAD -> whisper:small` 后再开口。说完停顿约半秒。建议以“帮我打开浏览器”“向下滚动页面”“请描述当前屏幕”等明确指令开始。听写会显示普通对话，任务模式只响应识别为指令的内容。
+等到终端提示就绪或显示麦克风和模型名称后再开口。说完停顿约一秒。建议以“帮我打开浏览器”“向下滚动页面”“请描述当前屏幕”等明确指令开始。听写会显示普通对话，任务模式只响应识别为指令的内容。
 
 `listen` 固定使用本地 Whisper。上述配置下，`run --voice` 的麦克风音频也留在本机，任务文本和屏幕截图会发给 ChatGPT。预演同样会发送这些内容。任务日志可能包含转写文字。切换为在线 `--stt` 服务后会将录音发给相应提供商。
 

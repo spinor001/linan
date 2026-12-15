@@ -738,15 +738,19 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 async def _listen(path):
     """Local transcription only. Never instantiate a planner or a screen backend."""
-    from .audio import EnergyVAD, make_stt, mic_chunks, wav_chunks
+    from .audio import make_stt, mic_chunks, wav_chunks
 
-    stt = make_stt("whisper:small", Config())
+    cfg = load_config()
+    # listen must stay offline even when an online STT is configured for run.
+    spec = cfg.stt if cfg.stt in {"whisper:small", "whisper:large-v3"} else "whisper:small"
+    stt = make_stt(spec, cfg)
+    print(f"本地语音模型 {stt.name}", file=sys.stderr, flush=True)
     source = wav_chunks(path, realtime=False) if path else mic_chunks()
     vad = None
     async with aclosing(source):
         async for pcm, rate in source:
             if vad is None:
-                vad = EnergyVAD(rate=rate)
+                vad = stt.make_vad(rate)
                 if not path:
                     print("本地中文听写已就绪。请说话，停顿片刻查看文字，按 Ctrl+C 退出。", flush=True)
             for event in vad.feed(pcm):
@@ -946,7 +950,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--record", action="store_true",
                    help="record the full Xorg desktop and microphone to one MP4 in Videos/linan")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
-    r.add_argument("--stt", help="speech-to-text spec, e.g. whisper:small (offline Mandarin)")
+    r.add_argument("--stt", help="speech-to-text spec, whisper:large-v3 (GPU) or whisper:small (CPU)")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")

@@ -1,4 +1,5 @@
-"""Fetch the four pinned Systran/faster-whisper-small model files without credentials."""
+"""Fetch pinned Systran faster-whisper model files without credentials."""
+import argparse
 import hashlib
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -11,7 +12,14 @@ FILES = {
     "vocabulary.txt": "c9074644d9d1205686f16d411564729461324b75",
     "model.bin": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
 }
-DEST = Path.home() / ".local/share/freefall/whisper-small"
+LARGE_REV = "edaa852ec7e145841d8ffdb056a99866b5f0a478"
+LARGE_FILES = {
+    "config.json": "75336feae814999bae6ccccdecf177639ffc6f9d",
+    "preprocessor_config.json": "931c77a740890c46365c7ae0c9d350ba3cca908f",
+    "tokenizer.json": "3a5e2ba63acdcac9a19ba56cf9bd27f185bfff61",
+    "vocabulary.json": "0adcd01e7c237205d593b707e66dd5d7bc785d2d",
+    "model.bin": "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1",
+}
 
 
 def verified(path, digest):
@@ -25,17 +33,19 @@ def verified(path, digest):
     return check.hexdigest() == digest
 
 
-def install():
-    DEST.mkdir(parents=True, exist_ok=True)
-    for name, digest in FILES.items():
-        target = DEST / name
+def install(model):
+    revision, files = (LARGE_REV, LARGE_FILES) if model == "large-v3" else (REV, FILES)
+    dest = Path.home() / ".local/share/freefall" / f"whisper-{model}"
+    dest.mkdir(parents=True, exist_ok=True)
+    for name, digest in files.items():
+        target = dest / name
         if verified(target, digest):
             continue
         print("Downloading", name, flush=True)
-        with NamedTemporaryFile(dir=DEST, delete=False) as temp:
+        with NamedTemporaryFile(dir=dest, delete=False) as temp:
             path = Path(temp.name)
             try:
-                with urlopen(f"https://huggingface.co/Systran/faster-whisper-small/resolve/{REV}/{name}",
+                with urlopen(f"https://huggingface.co/Systran/faster-whisper-{model}/resolve/{revision}/{name}",
                              timeout=120) as response:
                     for chunk in iter(lambda: response.read(1024 * 1024), b""):
                         temp.write(chunk)
@@ -45,8 +55,10 @@ def install():
                 path.replace(target)
             finally:
                 path.unlink(missing_ok=True)
-    print("Whisper Small verified:", DEST)
+    print("Whisper verified:", dest)
 
 
 if __name__ == "__main__":
-    install()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("model", nargs="?", choices=("small", "large-v3"), default="small")
+    install(parser.parse_args().model)

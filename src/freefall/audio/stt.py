@@ -4,7 +4,8 @@
   groq:<model>        any OpenAI-compatible transcription endpoint via base_urls
   openai-compatible:<model>  a local or self-hosted server; the key is optional
   gemini:<model>      Google Gemini generateContent with inline WAV audio
-  whisper:small       offline Mandarin via faster-whisper
+  whisper:small       offline Mandarin via faster-whisper on CPU
+  whisper:large-v3    offline Mandarin on NVIDIA CUDA (FP16)
   fake:<text>         returns fixed text (tests)
 """
 from __future__ import annotations
@@ -133,10 +134,10 @@ class FakeSTT:
 
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
-    if vendor == "whisper" and model == "small":
+    if vendor == "whisper" and model in {"small", "large-v3"}:
         from .whisper import MandarinWhisper
 
-        return MandarinWhisper()
+        return MandarinWhisper(model)
     if vendor == "fake":
         return FakeSTT(model)
     if vendor in {"openai", "groq", "openai-compatible"}:

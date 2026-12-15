@@ -1,6 +1,6 @@
 # linan
 
-linan 是基于 [Freefall](https://github.com/walidboulanouar/freefall/tree/98e1c3279f3461b33b78219e845ab64a439cf6e6) 的 Ubuntu 语音桌面助手。它使用本地 Whisper Small 识别普通话，保留了原有的 `freefall` 命令和 [MIT 许可证](LICENSE)。
+linan 是基于 [Freefall](https://github.com/walidboulanouar/freefall/tree/98e1c3279f3461b33b78219e845ab64a439cf6e6) 的 Ubuntu 语音桌面助手。它支持在本地使用 Whisper Small（CPU）或 Whisper Large-v3（NVIDIA GPU）识别普通话，保留了原有的 `freefall` 命令和 [MIT 许可证](LICENSE)。
 
 ## 在 Ubuntu 上使用
 
@@ -24,7 +24,7 @@ freefall doctor
 | `freefall run --voice` | 根据语音指令预演操作 |
 | `freefall run --voice --live` | 在 Xorg 下确认后执行操作，连按两次 Esc 停止 |
 
-使用 `whisper:small` 时音频保留在本机。选择 ChatGPT 等云端模型后，预演和实际操作都会将任务文本和截图发给模型。请先关闭含有敏感信息的窗口。
+使用本地 Whisper 模型时音频保留在本机。选择 ChatGPT 等云端模型后，预演和实际操作都会将任务文本和截图发给模型。请先关闭含有敏感信息的窗口。
 
 ## 上游 Freefall 使用说明
 
