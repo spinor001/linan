@@ -18,6 +18,8 @@ freefall doctor
 
 | 命令 | 功能 |
 | --- | --- |
+| `freefall run --continuous --live --record` | 连续控制，同时把整个桌面和麦克风录成一个 MP4。需要 FFmpeg。 |
+| `freefall run --continuous --live` | 连续控制，每个任务结束后自动恢复监听。去掉 `--live` 可连续预演。 |
 | `freefall listen` | 本地中文听写，不截图、不执行动作 |
 | `freefall run --voice` | 根据语音指令预演操作 |
 | `freefall run --voice --live` | 在 Xorg 下确认后执行操作，连按两次 Esc 停止 |

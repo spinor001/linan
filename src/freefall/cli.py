@@ -523,21 +523,23 @@ async def _run_async(args, cfg: Config) -> int:
 
     killswitch = KillSwitch()
     executor = Executor(exec_backend, clock, killswitch, live=live)
-    gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
-                      confirm=terminal_confirm, live=live,
-                      confirmations=cfg.confirmations and not getattr(args, "no_confirm", False))
-    tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
-    from .act.ax import element_chain
+    brain = None
 
-    brain = Brain(
-        provider=provider, decider=decider, ring=ring, executor=executor, gate=gate, clock=clock,
-        telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
-        ax_chain=None if sys.platform in ("win32", "linux") else element_chain,
-        config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
-                           frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
-                           coordinate_space=cfg.coordinate_space,
-                           dry_run=not live, show_events=not args.quiet),
-    )
+    def new_brain(tasks):
+        gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
+                          confirm=terminal_confirm, live=live,
+                          confirmations=cfg.confirmations and not getattr(args, "no_confirm", False))
+        from .act.ax import element_chain
+
+        return Brain(
+            provider=provider, decider=decider, ring=ring, executor=executor, gate=gate, clock=clock,
+            telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
+            ax_chain=None if sys.platform in ("win32", "linux") else element_chain,
+            config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
+                               frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
+                               coordinate_space=cfg.coordinate_space,
+                               dry_run=not live, show_events=not args.quiet),
+        )
 
     monitor = None
     if backend.name == "wayland-portal":
@@ -546,12 +548,17 @@ async def _run_async(args, cfg: Config) -> int:
         from .act.interrupt import UserInputMonitor
 
         loop = asyncio.get_running_loop()
+
+        def interrupt_active(kind):
+            active = brain
+            if active is not None:
+                loop.call_soon_threadsafe(active.interrupt, f"user {kind}")
+
         monitor = UserInputMonitor(
             killswitch,
-            on_user_input=(lambda kind: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}")) if live else None,
+            on_user_input=interrupt_active if live else None,
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
-        brain.user_idle = monitor.idle_for
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
@@ -559,7 +566,6 @@ async def _run_async(args, cfg: Config) -> int:
                 monitor.stop()
                 if hasattr(exec_backend, "close"):
                     exec_backend.close()
-                tasks.close()
                 tele.close()
                 await aclose_all()
                 capturer.stop()
@@ -567,24 +573,59 @@ async def _run_async(args, cfg: Config) -> int:
         else:
             out("input tap on: Esc twice within 1 s stops everything" + ("; your input pauses the agent" if live else ""))
 
-    task_text = args.text
-    voice_task = None
-    try:
-        if args.voice or args.voice_file:
-            try:
-                task_text = await _voice_start(args, cfg, decider, brain, out)
-            except Exception as exc:
-                out(f"voice input unavailable: {exc}")
+    async def run_one(text):
+        nonlocal brain
+        # Each continuous command gets its own task list, safety state and transcript.
+        path = ":memory:" if args.continuous else Path(cfg.data_dir) / "tasks.sqlite"
+        tasks = TaskStore(path, session=tele.session_id)
+        voice_task = None
+        try:
+            brain = new_brain(tasks)
+            if monitor:
+                brain.user_idle = monitor.idle_for
+            if not args.continuous and (args.voice or args.voice_file):
+                try:
+                    text = await _voice_start(args, cfg, decider, brain, out)
+                except Exception as exc:
+                    out(f"voice input unavailable: {exc}")
+                    return 2
+                voice_task = brain._voice_task
+                if text is None:
+                    out("no utterance addressed to the agent; nothing to do")
+                    return 1
+            if not text:
+                out("nothing to do: pass --text or --voice/--voice-file")
                 return 2
-            if task_text is None:
-                out("no utterance addressed to the agent; nothing to do")
-                return 1
-            voice_task = brain._voice_task  # type: ignore[attr-defined]
-        if not task_text:
-            out("nothing to do: pass --text or --voice/--voice-file")
-            return 2
-        out(f"task: {task_text}")
-        result = await brain.run(task_text)
+            out(f"task: {text}")
+            result = await brain.run(text)
+        finally:
+            brain = None
+            executor.release_all()
+            if voice_task:
+                voice_task.cancel()
+                await asyncio.gather(voice_task, return_exceptions=True)
+            tasks.close()
+
+        if result.status == "unverified":
+            out(f"result: unverified after {result.turns} turn(s), {result.commands} command(s); "
+                f"model claimed: {result.summary}")
+            out(f"  why: {result.error}")
+        else:
+            out(f"result: {result.status} after {result.turns} turn(s), {result.commands} command(s)"
+                + (f": {result.summary}" if result.summary else "") + (f" [{result.error}]" if result.error else ""))
+        print("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
+              "disp=dispatch app=app response fb=feedback")
+        print(timing_table(result.timings))
+        if result.status in {"error", "stopped"}:
+            return 1
+        ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())
+        return 0 if args.continuous or result.status in ok else 1
+
+    try:
+        if args.continuous:
+            code = await _continuous_voice(cfg, decider, killswitch, run_one, out)
+        else:
+            code = await run_one(args.text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
@@ -595,30 +636,56 @@ async def _run_async(args, cfg: Config) -> int:
         capturer.stop()
         if monitor:
             monitor.stop()
-        if voice_task:
-            voice_task.cancel()
-            await asyncio.gather(voice_task, return_exceptions=True)
+        tele.close()
         await close_codex()
         await aclose_all()
 
-    if result.status == "unverified":
-        out(f"result: unverified after {result.turns} turn(s), {result.commands} command(s); "
-            f"model claimed: {result.summary}")
-        out(f"  why: {result.error}")
-    else:
-        out(f"result: {result.status} after {result.turns} turn(s), {result.commands} command(s)"
-            + (f": {result.summary}" if result.summary else "") + (f" [{result.error}]" if result.error else ""))
-    print("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
-          "disp=dispatch app=app response fb=feedback")
-    print(timing_table(result.timings))
     cs = capturer.stats
     print(f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
           f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else ""))
     print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
-    ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
-    return 0 if result.status in ok else 1
+    return code
+
+
+async def _continuous_voice(cfg, decider, killswitch, run_one, out):
+    """One monitor and model for the session. Close the mic before each task."""
+    from .audio import VoicePipeline, make_stt, mic_chunks
+
+    async def session():
+        try:
+            stt = make_stt(cfg.stt, cfg)
+        except Exception as exc:
+            out(f"voice input unavailable: {exc}")
+            return 2
+        while not killswitch.stopped:
+            try:
+                pipe = VoicePipeline(stt, decider)
+                async with aclosing(mic_chunks()) as source:
+                    text = await pipe.next_command(source, out)
+            except Exception as exc:
+                out(f"voice input unavailable: {exc}")
+                return 2
+            if text is None or killswitch.stopped:
+                break
+            out("正在执行，暂不接收新指令。")
+            code = await run_one(text)
+            if code:
+                return code
+        return 0
+
+    worker = asyncio.create_task(session())
+    try:
+        # The monitor can also trip the switch on a hook failure while the
+        # microphone is idle or the model is blocked on a network response.
+        while not killswitch.stopped:
+            done, _ = await asyncio.wait({worker}, timeout=0.1)
+            if done:
+                return worker.result()
+        return 0
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        out("连续语音已停止。")
 
 
 async def _voice_start(args, cfg: Config, decider, brain, out):
@@ -702,7 +769,12 @@ def cmd_listen(args) -> int:
 
 
 def cmd_run(args) -> int:
+    if args.continuous and (args.text is not None or args.voice_file is not None):
+        print("--continuous uses the microphone and cannot be combined with --text or --voice-file")
+        return 2
     cfg = _config_from_args(args)
+    if args.continuous:
+        print("连续语音模式。任务结束后会自动恢复监听，按 Ctrl+C 结束整个会话。")
     if args.live:
         if split_spec(cfg.provider)[0] == "fake":
             print(f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
@@ -731,6 +803,10 @@ def cmd_run(args) -> int:
                 print("aborted")
                 return 2
     try:
+        if args.record:
+            from .recording import run_recorded
+
+            return asyncio.run(run_recorded(lambda: _run_async(args, cfg)))
         return asyncio.run(_run_async(args, cfg))
     except KeyboardInterrupt:
         print("\nstopped (Ctrl+C); held keys released")
@@ -865,6 +941,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | jev")
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
+    r.add_argument("--continuous", action="store_true",
+                   help="listen for a new microphone command after each task; Ctrl+C exits")
+    r.add_argument("--record", action="store_true",
+                   help="record the full Xorg desktop and microphone to one MP4 in Videos/linan")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument("--stt", help="speech-to-text spec, e.g. whisper:small (offline Mandarin)")
     mode = r.add_mutually_exclusive_group()

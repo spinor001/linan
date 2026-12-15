@@ -68,6 +68,28 @@ class VoicePipeline:
         except Exception:
             return None, (time.perf_counter() - t0) * 1000
 
+    async def next_command(self, chunks, out) -> str | None:
+        """Wait for one complete spoken request, ignoring unrelated speech."""
+        vad = None
+        async for pcm, rate in chunks:
+            if vad is None:
+                vad = EnergyVAD(rate=rate)
+                out(f"正在监听（{self.stt.name}）。请说出指令，或说“停止监听”退出。")
+            for event in vad.feed(pcm):
+                if event.kind != "end":
+                    continue
+                text = (await self.stt.transcribe(event.pcm, rate)).strip()
+                if not text:
+                    continue
+                phrase = "".join(text.split()).strip("，。！？,.!?")
+                if phrase in {"停止监听", "结束监听", "退出监听", "停止監聽", "結束監聽", "退出監聽"}:
+                    return None
+                probability, _ = await self._addressed(text)
+                if probability is not None and probability >= 0.5:
+                    return text
+                out("没有识别到指令，正在继续监听。")
+        raise RuntimeError("microphone stream ended")
+
     async def _emit(self, cb, text: str) -> None:
         if cb is None:
             return
